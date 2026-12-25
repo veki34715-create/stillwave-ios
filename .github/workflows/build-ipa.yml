@@ -1,28 +1,169 @@
-name: Build unsigned iPhone IPA
+name: Build Stillwave IPA
 
 on:
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
+
+env:
+  BUNDLE_ID: io.github.veki34715create.stillwave
 
 jobs:
   build-ipa:
-    name: Build unsigned Stillwave IPA
+    name: Build Stillwave IPA (signed when secrets configured)
     runs-on: macos-latest
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Show Xcode version
-        run: xcodebuild -version
-
-      - name: Resolve Xcode project and scheme
+      - name: Resolve version from project
         run: |
           set -euo pipefail
-          xcodebuild -list -project Stillwave.xcodeproj
+          xcodebuild -version
+          PBXPROJ="Stillwave.xcodeproj/project.pbxproj"
+          VERSION="$(grep -m1 'MARKETING_VERSION = ' "$PBXPROJ" | awk -F' = ' '{print $2}' | tr -d '; ')"
+          BUILD_NUMBER="$(grep -m1 'CURRENT_PROJECT_VERSION = ' "$PBXPROJ" | awk -F' = ' '{print $2}' | tr -d '; ')"
+          if [ -z "$VERSION" ] || [ -z "$BUILD_NUMBER" ]; then
+            echo "Could not read MARKETING_VERSION ('$VERSION') or CURRENT_PROJECT_VERSION ('$BUILD_NUMBER') from $PBXPROJ" >&2
+            exit 1
+          fi
+          if [ "$(grep 'MARKETING_VERSION = ' "$PBXPROJ" | awk -F' = ' '{print $2}' | tr -d '; ' | sort -u | wc -l | tr -d ' ')" != "1" ] || \
+             [ "$(grep 'CURRENT_PROJECT_VERSION = ' "$PBXPROJ" | awk -F' = ' '{print $2}' | tr -d '; ' | sort -u | wc -l | tr -d ' ')" != "1" ]; then
+            echo "Inconsistent version values across build configurations in $PBXPROJ:" >&2
+            grep -E 'MARKETING_VERSION|CURRENT_PROJECT_VERSION' "$PBXPROJ" >&2
+            exit 1
+          fi
+          if [ "${GITHUB_REF:-}" != "${GITHUB_REF#refs/tags/}" ]; then
+            TAG_VERSION="${GITHUB_REF#refs/tags/v}"
+            if [ "$TAG_VERSION" != "$VERSION" ]; then
+              echo "Tag v$TAG_VERSION does not match MARKETING_VERSION $VERSION in $PBXPROJ. Bump the project version and re-tag." >&2
+              exit 1
+            fi
+          fi
+          {
+            echo "VERSION=$VERSION"
+            echo "BUILD_NUMBER=$BUILD_NUMBER"
+            echo "IPA_NAME=stillwave-${VERSION}.ipa"
+          } >> "$GITHUB_ENV"
+          echo "Resolved version $VERSION (build $BUILD_NUMBER); IPA will be stillwave-${VERSION}.ipa"
+
+      - name: Detect signing secrets
+        id: signing
+        env:
+          SIGN_CERT_B64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
+          SIGN_CERT_PASSWORD: ${{ secrets.P12_PASSWORD }}
+          SIGN_PROFILE_B64: ${{ secrets.PROVISIONING_PROFILE_BASE64 }}
+          SIGN_TEAM_ID: ${{ secrets.TEAM_ID }}
+        run: |
+          set -euo pipefail
+          if [ -n "${SIGN_CERT_B64:-}" ] && [ -n "${SIGN_CERT_PASSWORD:-}" ] && [ -n "${SIGN_PROFILE_B64:-}" ] && [ -n "${SIGN_TEAM_ID:-}" ]; then
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "SIGNED=true" >> "$GITHUB_ENV"
+            echo "All four signing secrets present: building a signed IPA with embedded.mobileprovision."
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "SIGNED=false" >> "$GITHUB_ENV"
+            echo "Signing secrets (BUILD_CERTIFICATE_BASE64, P12_PASSWORD, PROVISIONING_PROFILE_BASE64, TEAM_ID) not fully configured: building an unsigned IPA."
+          fi
+
+      - name: Prepare signing keychain and profile
+        if: env.SIGNED == 'true'
+        env:
+          SIGN_CERT_B64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
+          SIGN_CERT_PASSWORD: ${{ secrets.P12_PASSWORD }}
+          SIGN_PROFILE_B64: ${{ secrets.PROVISIONING_PROFILE_BASE64 }}
+          SIGN_TEAM_ID: ${{ secrets.TEAM_ID }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          printf '%s' "$SIGN_CERT_B64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN_PATH" -P "$SIGN_CERT_PASSWORD" -A -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
+
+          PROFILE_PATH="$RUNNER_TEMP/profile.mobileprovision"
+          printf '%s' "$SIGN_PROFILE_B64" | base64 --decode > "$PROFILE_PATH"
+          PROFILE_PLIST="$RUNNER_TEMP/profile.plist"
+          security cms -D -i "$PROFILE_PATH" > "$PROFILE_PLIST"
+          PROFILE_UUID="$(plutil -extract UUID raw "$PROFILE_PLIST")"
+          PROFILE_NAME="$(plutil -extract Name raw "$PROFILE_PLIST")"
+          PROFILE_TEAM="$(plutil -extract TeamIdentifier.0 raw "$PROFILE_PLIST")"
+          PROFILE_APP_ID="$(plutil -extract Entitlements.application-identifier raw "$PROFILE_PLIST")"
+          PROFILE_EXPIRES="$(plutil -extract ExpirationDate raw "$PROFILE_PLIST")"
+          PROFILE_GET_TASK_ALLOW="$(plutil -extract Entitlements.get-task-allow raw "$PROFILE_PLIST" 2>/dev/null || echo false)"
+          echo "Provisioning profile '$PROFILE_NAME' ($PROFILE_UUID) expires $PROFILE_EXPIRES"
+
+          if [ "$PROFILE_TEAM" != "$SIGN_TEAM_ID" ]; then
+            echo "Provisioning profile team '$PROFILE_TEAM' does not match TEAM_ID secret '$SIGN_TEAM_ID'" >&2
+            exit 1
+          fi
+          case "$PROFILE_APP_ID" in
+            *."$BUNDLE_ID") ;;
+            *)
+              echo "Provisioning profile application-identifier '$PROFILE_APP_ID' does not cover bundle id $BUNDLE_ID" >&2
+              exit 1
+              ;;
+          esac
+          NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          if [ "$PROFILE_EXPIRES" \< "$NOW" ]; then
+            echo "Provisioning profile expired on $PROFILE_EXPIRES (now $NOW). Regenerate the profile and update the PROVISIONING_PROFILE_BASE64 secret." >&2
+            exit 1
+          fi
+
+          PROFILES_DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
+          mkdir -p "$PROFILES_DIR"
+          cp "$PROFILE_PATH" "$PROFILES_DIR/$PROFILE_UUID.mobileprovision"
+
+          if [ "$PROFILE_GET_TASK_ALLOW" = "true" ]; then
+            SIGN_IDENTITY="Apple Development"
+          else
+            SIGN_IDENTITY="Apple Distribution"
+          fi
+          IDENTITIES="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" 2>&1 || true)"
+          if ! printf '%s\n' "$IDENTITIES" | grep -q "$SIGN_IDENTITY"; then
+            echo "No '$SIGN_IDENTITY' identity found in the temporary keychain (profile get-task-allow=$PROFILE_GET_TASK_ALLOW). Identities available:" >&2
+            printf '%s\n' "$IDENTITIES" >&2
+            exit 1
+          fi
+
+          {
+            echo "KEYCHAIN_PATH=$KEYCHAIN_PATH"
+            echo "SIGN_PROFILE_UUID=$PROFILE_UUID"
+            echo "SIGN_IDENTITY=$SIGN_IDENTITY"
+          } >> "$GITHUB_ENV"
+
+      - name: Build Release app for physical iPhone (signed)
+        if: env.SIGNED == 'true'
+        env:
+          SIGN_TEAM_ID: ${{ secrets.TEAM_ID }}
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project Stillwave.xcodeproj \
+            -scheme Stillwave \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=YES \
+            CODE_SIGNING_REQUIRED=YES \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM="$SIGN_TEAM_ID" \
+            PROVISIONING_PROFILE_SPECIFIER="$SIGN_PROFILE_UUID" \
+            CODE_SIGN_IDENTITY="$SIGN_IDENTITY" \
+            build
 
       - name: Build Release app for physical iPhone (unsigned)
+        if: env.SIGNED != 'true'
         run: |
           set -euo pipefail
           xcodebuild \
@@ -37,7 +178,7 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             build
 
-      - name: Package unsigned IPA and verify contents
+      - name: Package IPA and verify contents
         run: |
           set -euo pipefail
           SETTINGS="$(xcodebuild \
@@ -56,25 +197,146 @@ jobs:
             exit 1
           fi
           APP_NAME="${FULL_PRODUCT_NAME%.app}"
-          IPA_NAME="${APP_NAME}.ipa"
           echo "Built app: $APP_PATH"
-          echo "Executable in app: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_PATH/Info.plist")"
 
           rm -rf Payload "$IPA_NAME"
           mkdir -p Payload
           cp -R "$APP_PATH" "Payload/${FULL_PRODUCT_NAME}"
           zip -qry "$IPA_NAME" Payload
 
-          echo "Archive listing:"
-          unzip -l "$IPA_NAME"
-          unzip -l "$IPA_NAME" | grep -Fq "Payload/${FULL_PRODUCT_NAME}/Info.plist"
-          unzip -l "$IPA_NAME" | grep -Fq "Payload/${FULL_PRODUCT_NAME}/${APP_NAME}"
-          test -s "Payload/${FULL_PRODUCT_NAME}/${APP_NAME}"
-          echo "Verified: Payload/${FULL_PRODUCT_NAME}/Info.plist and executable ${APP_NAME} are in ${IPA_NAME}"
+          unzip -tqq "$IPA_NAME" || { echo "IPA archive '$IPA_NAME' failed integrity test" >&2; exit 1; }
+
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+          unzip -q "$IPA_NAME" -d "$WORK"
+
+          APP="$WORK/Payload/${FULL_PRODUCT_NAME}"
+          if [ ! -f "$APP/Info.plist" ]; then
+            echo "Missing $APP/Info.plist in $IPA_NAME" >&2
+            exit 1
+          fi
+          BUNDLE_COUNT="$(find "$WORK/Payload" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')"
+          if [ "$BUNDLE_COUNT" != "1" ] || [ ! -d "$APP" ]; then
+            echo "Expected exactly one app bundle in Payload/ (found $BUNDLE_COUNT)" >&2
+            exit 1
+          fi
+          EXECUTABLE="$(plutil -extract CFBundleExecutable raw "$APP/Info.plist" 2>/dev/null || true)"
+          if [ "$EXECUTABLE" != "$APP_NAME" ] || [ ! -x "$APP/$EXECUTABLE" ]; then
+            echo "Executable '$EXECUTABLE' missing or not executable in $APP" >&2
+            exit 1
+          fi
+          if ! lipo -archs "$APP/$EXECUTABLE" | grep -qw arm64; then
+            echo "Executable is not an arm64 device binary: $(lipo -archs "$APP/$EXECUTABLE")" >&2
+            exit 1
+          fi
+
+          assert_plist() {
+            local key="$1" expected="$2" actual
+            actual="$(plutil -extract "$key" raw "$APP/Info.plist" 2>/dev/null || true)"
+            if [ "$actual" != "$expected" ]; then
+              echo "Info.plist $key is '$actual', expected '$expected'" >&2
+              exit 1
+            fi
+          }
+          assert_plist CFBundleExecutable Stillwave
+          assert_plist CFBundleIdentifier "$BUNDLE_ID"
+          assert_plist CFBundleShortVersionString "$VERSION"
+          assert_plist CFBundleVersion "$BUILD_NUMBER"
+          assert_plist MinimumOSVersion 15.0
+          assert_plist CFBundlePackageType APPL
+          assert_plist 'UIBackgroundModes.0' audio
+
+          for RESOURCE in Assets.car "AppIcon60x60@2x.png" WebAssets/index.html PkgInfo; do
+            if [ ! -e "$APP/$RESOURCE" ]; then
+              echo "Required resource missing from app bundle: $RESOURCE" >&2
+              exit 1
+            fi
+          done
+
+          BAD_ENTRIES="$(unzip -Z1 "$IPA_NAME" | awk -v prefix="Payload/${FULL_PRODUCT_NAME}/" '$0 != "Payload/" && index($0, prefix) != 1')"
+          if [ -n "$BAD_ENTRIES" ]; then
+            echo "Unexpected zip entries in $IPA_NAME (expected only Payload/ and Payload/${FULL_PRODUCT_NAME}/..., no __MACOSX):" >&2
+            printf '%s\n' "$BAD_ENTRIES" >&2
+            exit 1
+          fi
+
+          if [ "$SIGNED" = "true" ]; then
+            if [ ! -f "$APP/embedded.mobileprovision" ]; then
+              echo "Signed build is missing embedded.mobileprovision" >&2
+              exit 1
+            fi
+            if [ ! -f "$APP/_CodeSignature/CodeResources" ]; then
+              echo "Signed build is missing _CodeSignature/CodeResources" >&2
+              exit 1
+            fi
+            codesign --verify --deep --strict --verbose=2 "$APP"
+            EMBEDDED_PLIST="$WORK/embedded-profile.plist"
+            security cms -D -i "$APP/embedded.mobileprovision" > "$EMBEDDED_PLIST"
+            EMBEDDED_APP_ID="$(plutil -extract Entitlements.application-identifier raw "$EMBEDDED_PLIST")"
+            case "$EMBEDDED_APP_ID" in
+              *."$BUNDLE_ID") ;;
+              *)
+                echo "Embedded provisioning profile application-identifier '$EMBEDDED_APP_ID' does not cover bundle id $BUNDLE_ID" >&2
+                exit 1
+                ;;
+            esac
+            echo "Verified signed IPA: signature valid, embedded.mobileprovision covers $BUNDLE_ID"
+          else
+            if [ -f "$APP/embedded.mobileprovision" ]; then
+              echo "Unsigned build unexpectedly contains embedded.mobileprovision" >&2
+              exit 1
+            fi
+            echo "NOTE: this IPA is UNSIGNED (no embedded.mobileprovision, no embedded signing)."
+            echo "Install it by re-signing with Sideloadly, AltStore, ESign or Feather (a free Apple ID works), or via TrollStore on supported iOS versions."
+            echo "To produce a signed IPA with embedded.mobileprovision, configure the BUILD_CERTIFICATE_BASE64, P12_PASSWORD, PROVISIONING_PROFILE_BASE64 and TEAM_ID repository secrets."
+          fi
+
+          echo "--- IPA summary ---"
+          echo "Version: $VERSION (build $BUILD_NUMBER)"
+          echo "Signed: $SIGNED"
+          echo "Bundle id: $BUNDLE_ID"
+          ls -l "$IPA_NAME"
+          shasum -a 256 "$IPA_NAME"
+
+      - name: Clean up signing keychain
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ -n "${KEYCHAIN_PATH:-}" ] && [ -f "$KEYCHAIN_PATH" ]; then
+            security delete-keychain "$KEYCHAIN_PATH" 2>/dev/null || true
+            echo "Deleted temporary signing keychain."
+          fi
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
           name: iphone-ipa
-          path: Stillwave.ipa
+          path: ${{ env.IPA_NAME }}
           if-no-files-found: error
+
+      - name: Create or update GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="$GITHUB_REF_NAME"
+          if [ "$SIGNED" = "true" ]; then
+            SIGN_NOTE="This IPA is signed and includes embedded.mobileprovision, ready to install on provisioned devices."
+          else
+            SIGN_NOTE="This IPA is unsigned (no embedded.mobileprovision). Install it by re-signing with Sideloadly, AltStore, ESign or Feather (a free Apple ID works), or via TrollStore on supported iOS versions. A signed IPA is produced automatically when the BUILD_CERTIFICATE_BASE64, P12_PASSWORD, PROVISIONING_PROFILE_BASE64 and TEAM_ID repository secrets are configured."
+          fi
+          NOTES="$(mktemp)"
+          cat > "$NOTES" <<EOF
+          Stillwave for iOS ${VERSION} (build ${BUILD_NUMBER}).
+
+          ${SIGN_NOTE}
+
+          See the README for installation instructions.
+          EOF
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" "$IPA_NAME" --clobber
+          else
+            gh release create "$TAG" "$IPA_NAME" --title "Stillwave ${VERSION}" --target "$GITHUB_SHA" --notes-file "$NOTES"
+          fi
+          rm -f "$NOTES"

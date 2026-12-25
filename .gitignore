@@ -6,3 +6,7 @@ build/
 DerivedData/
 *.xcarchive
 *.ipa
+*.zip
+.ipa-check/
+.wfcheck/
+Payload/
