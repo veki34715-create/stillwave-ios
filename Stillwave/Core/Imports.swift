@@ -298,7 +298,7 @@ enum Imports {
             ?? YT.find(res, "musicResponsiveHeaderRenderer")
         var name = YT.joined(header?["title"] as? JObj) ?? ""
         if name.isEmpty, let meta = res["metadata"] as? JObj {
-            name = J.str(meta, "playlistMetadataRenderer", "title")
+            name = YT.str(meta, "playlistMetadataRenderer", "title")
         }
         if name.isEmpty { name = "Playlist" }
         var out: [JObj] = []

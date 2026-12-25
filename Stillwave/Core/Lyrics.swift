@@ -4,7 +4,7 @@ enum Lyrics {
     private static let AMLL = "https://raw.githubusercontent.com/amll-dev/amll-ttml-db/main/"
     private static let store = MemoStore(cap: 256)
     private static let lock = NSLock()
-    private static var songbook: [String: String]?
+    private static var songbookCache: [String: String]?
     private static var songbookAt = Date(timeIntervalSince1970: 0)
 
     static func encode(_ v: String) -> String {
@@ -217,7 +217,7 @@ enum Lyrics {
 
     static func songbook() -> [String: String] {
         lock.lock()
-        if let book = songbook, Date().timeIntervalSince(songbookAt) < 86400 { lock.unlock(); return book }
+        if let book = songbookCache, Date().timeIntervalSince(songbookAt) < 86400 { lock.unlock(); return book }
         lock.unlock()
         var index: [String: String] = [:]
         do {
@@ -236,15 +236,15 @@ enum Lyrics {
                 }
             }
             lock.lock()
-            songbook = index
+            songbookCache = index
             songbookAt = Date()
             lock.unlock()
             return index
         } catch {
             lock.lock()
             defer { lock.unlock() }
-            if let book = songbook { return book }
-            songbook = index
+            if let book = songbookCache { return book }
+            songbookCache = index
             return index
         }
     }

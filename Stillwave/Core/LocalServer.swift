@@ -253,7 +253,7 @@ final class LocalServer {
             var off = 0
             let total = raw.count
             while off < total {
-                let n = send(fd, base + off, total - off, 0)
+                let n = Darwin.send(fd, base + off, total - off, 0)
                 if n > 0 { off += n; continue }
                 if n < 0 && errno == EINTR { continue }
                 ok = false
