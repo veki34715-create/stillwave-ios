@@ -13,23 +13,69 @@ This repository contains the native iOS app (Swift + SwiftUI + WKWebView), a por
 - iOS 15.0+ device or simulator
 - An Apple ID / signing team for installing on a real iPhone
 
-## Install on iPhone
+## Install on iPhone (no Mac needed)
 
-Prebuilt IPAs are on the [Releases page](https://github.com/veki34715-create/stillwave-ios/releases/latest)
-of https://github.com/veki34715-create/stillwave-ios. Assets are named `stillwave-<version>.ipa`;
-the version in the repository is 1.2.1, so the next release will be `stillwave-1.2.1.ipa`
-(the previous one was `stillwave-1.2.0.ipa`).
+The prebuilt IPA is **unsigned**, so it does not contain `embedded.mobileprovision`.
+Apple only accepts an app after it has been signed with an Apple ID, which the steps
+below do for you. Any free Apple ID works.
 
-The prebuilt IPA is **unsigned**. Apple's own tools and installers that expect a pre-signed
-app will report that `embedded.mobileprovision` is missing from the bundle; that file is
-added only when the app is signed with an Apple certificate, so an unsigned build never
-contains a valid one.
+### Links
 
-- **Sideloadly / AltStore / SideStore**: sign in with your Apple ID; the tool re-signs the
-  app and embeds its own provisioning profile. A free Apple ID signs for 7 days, then the
-  app must be refreshed.
-- **ESign / Feather / Scarlet**: re-sign the IPA with your own certificate and profile.
-- **TrollStore**: on supported iOS versions, installs the unsigned IPA directly.
+| What | Link |
+| --- | --- |
+| All releases | https://github.com/veki34715-create/stillwave-ios/releases/latest |
+| Latest IPA (1.2.1), direct download | https://github.com/veki34715-create/stillwave-ios/releases/download/v1.2.1/stillwave-1.2.1.ipa |
+| Sideloadly (easiest, needs a computer once) | https://sideloadly.io |
+| AltStore (auto-refresh every 7 days) | https://altstore.io |
+| SideStore (refresh on-device, no computer after setup) | https://sidestore.io |
+| Scarlet (install and sign straight on the iPhone) | https://usescarlet.com |
+| ESign (sign on the iPhone with your own certificate) | https://www.esign.app |
+| TrollStore (permanent install, supported iOS versions only) | https://github.com/opa334/TrollStore |
+| Apple ID sign-in page | https://account.apple.com |
+
+### Option A - Sideloadly (easiest, works from Windows or macOS)
+
+1. On your computer, download the IPA from the direct link above (or pick the newest
+   `stillwave-<version>.ipa` on the releases page) and save it to your Desktop.
+2. Download and install Sideloadly from https://sideloadly.io.
+3. Connect your iPhone with a USB cable, unlock it, and tap **Trust** on the phone.
+4. Open Sideloadly. Drag the `.ipa` file into the Sideloadly window and type your Apple ID.
+5. Click **Start**. Enter your Apple ID password (if two-factor asks, create an
+   app-specific password at https://account.apple.com and paste that instead).
+6. On the iPhone, open **Settings > General > VPN & Device Management**, tap your Apple ID
+   under Developer App, and tap **Trust**.
+7. Open Stillwave on the home screen. A free Apple ID signs the app for 7 days; after that
+   repeat steps 3-5 with the same Apple ID to re-sign it. No playlists or settings are lost.
+
+### Option B - AltStore (signs it once, then refreshes itself)
+
+1. Install AltStore from https://altstore.io on your computer and follow its setup to
+   connect your iPhone and Apple ID.
+2. Put the IPA from the links above somewhere the iPhone can reach (AirDrop, iCloud
+   Drive or Files).
+3. On the iPhone open AltStore, tap **My Apps > +**, pick the `.ipa` file and sign in with
+   your Apple ID.
+4. Open Stillwave. AltStore refreshes the signature every 7 days when the phone is on the
+   same Wi-Fi as the computer.
+
+### Option C - Scarlet or ESign (install fully on the iPhone)
+
+1. Open https://usescarlet.com (Scarlet) or https://www.esign.app (ESign) in Safari on
+   the iPhone and install the app.
+2. Trust it under **Settings > General > VPN & Device Management** if iOS asks.
+3. Download the IPA from the direct link above into the Files app.
+4. Open Scarlet or ESign, tap import / install, choose the `.ipa` file, and sign it with
+   your Apple ID (ESign) or the built-in certificate (Scarlet).
+
+These free certificates are shared and Apple revokes them every few weeks; if the app
+stops opening, repeat the step to re-sign it. The paid route (TestFlight or the App Store,
+which lasts a year with no re-signing) needs a paid Apple Developer account and the
+signing secrets described below.
+
+### Other methods
+
+- **TrollStore**: on iOS versions it supports, install the unsigned IPA directly and
+  permanently (https://github.com/opa334/TrollStore).
 - **Signed build from GitHub Actions**: to get an IPA that already contains
   `embedded.mobileprovision`, add the signing secrets below; the workflow builds with
   manual signing and embeds your profile.
