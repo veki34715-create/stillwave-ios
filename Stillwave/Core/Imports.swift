@@ -93,7 +93,7 @@ enum Imports {
         ]
     }
 
-    private static final class RedirectCapture: NSObject, URLSessionTaskDelegate {
+    private final class RedirectCapture: NSObject, URLSessionTaskDelegate {
         var location: String?
 
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
