@@ -1,0 +1,80 @@
+name: Build unsigned iPhone IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-ipa:
+    name: Build unsigned Stillwave IPA
+    runs-on: macos-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Resolve Xcode project and scheme
+        run: |
+          set -euo pipefail
+          xcodebuild -list -project Stillwave.xcodeproj
+
+      - name: Build Release app for physical iPhone (unsigned)
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project Stillwave.xcodeproj \
+            -scheme Stillwave \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package unsigned IPA and verify contents
+        run: |
+          set -euo pipefail
+          SETTINGS="$(xcodebuild \
+            -project Stillwave.xcodeproj \
+            -scheme Stillwave \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            -showBuildSettings 2>/dev/null)"
+          BUILT_PRODUCTS_DIR="$(printf '%s\n' "$SETTINGS" | awk -F ' = ' '/ BUILT_PRODUCTS_DIR = /{print $2; exit}')"
+          FULL_PRODUCT_NAME="$(printf '%s\n' "$SETTINGS" | awk -F ' = ' '/ FULL_PRODUCT_NAME = /{print $2; exit}')"
+          APP_PATH="${BUILT_PRODUCTS_DIR}/${FULL_PRODUCT_NAME}"
+          if [ -z "$BUILT_PRODUCTS_DIR" ] || [ -z "$FULL_PRODUCT_NAME" ] || [ ! -d "$APP_PATH" ]; then
+            echo "Expected built app not found: '$APP_PATH'" >&2
+            exit 1
+          fi
+          APP_NAME="${FULL_PRODUCT_NAME%.app}"
+          IPA_NAME="${APP_NAME}.ipa"
+          echo "Built app: $APP_PATH"
+          echo "Executable in app: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_PATH/Info.plist")"
+
+          rm -rf Payload "$IPA_NAME"
+          mkdir -p Payload
+          cp -R "$APP_PATH" "Payload/${FULL_PRODUCT_NAME}"
+          zip -qry "$IPA_NAME" Payload
+
+          echo "Archive listing:"
+          unzip -l "$IPA_NAME"
+          unzip -l "$IPA_NAME" | grep -Fq "Payload/${FULL_PRODUCT_NAME}/Info.plist"
+          unzip -l "$IPA_NAME" | grep -Fq "Payload/${FULL_PRODUCT_NAME}/${APP_NAME}"
+          test -s "Payload/${FULL_PRODUCT_NAME}/${APP_NAME}"
+          echo "Verified: Payload/${FULL_PRODUCT_NAME}/Info.plist and executable ${APP_NAME} are in ${IPA_NAME}"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: iphone-ipa
+          path: Stillwave.ipa
+          if-no-files-found: error
